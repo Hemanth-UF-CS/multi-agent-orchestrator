@@ -124,7 +124,8 @@ def build_graph() -> Any:
 
     # Nodes
     graph.add_node("planner", planner_node)
-    graph.add_node("dispatch", lambda s: s)   # pass-through routing node
+    # Returning the state would append its list fields through the reducers.
+    graph.add_node("dispatch", lambda _state: {})
     graph.add_node("retriever", retriever_node)
     graph.add_node("executor", executor_node)
     graph.add_node("verifier", verifier_node)
