@@ -52,3 +52,48 @@ def test_graph_compiles_with_every_agent():
 def test_executor_calculator_is_the_safe_one():
     assert calculator("6 * 7") == "42"
     assert calculator("__import__('os')").startswith("Error")
+
+
+def test_graph_retries_and_keeps_each_specialist_update_once(monkeypatch):
+    def planner(state):
+        return {
+            "subtasks": [_task("retriever"), _task("executor"), _task("verifier")],
+            "current_task_idx": 0,
+            "trace": [{"agent": "planner", "event": "result"}],
+        }
+
+    def retriever(state):
+        return {
+            "current_task_idx": 1,
+            "retriever_results": ["source"],
+            "trace": [{"agent": "retriever", "event": "result"}],
+        }
+
+    def executor(state):
+        return {
+            "current_task_idx": 2,
+            "executor_results": ["calculation"],
+            "trace": [{"agent": "executor", "event": "result"}],
+        }
+
+    seen = []
+
+    def verifier(state):
+        seen.append((state["retriever_results"], state["executor_results"]))
+        return {
+            "verification_passed": False,
+            "trace": [{"agent": "verifier", "event": "result"}],
+        }
+
+    monkeypatch.setattr(settings, "max_planner_retries", 2)
+    monkeypatch.setattr(orchestrator, "planner_node", planner)
+    monkeypatch.setattr(orchestrator, "retriever_node", retriever)
+    monkeypatch.setattr(orchestrator, "executor_node", executor)
+    monkeypatch.setattr(orchestrator, "verifier_node", verifier)
+
+    output = orchestrator.run_orchestrator("Explain this with evidence.")
+    assert seen == [(["source"] * n, ["calculation"] * n) for n in (1, 2, 3)]
+    assert [entry["agent"] for entry in output["trace"]] == [
+        "planner", "retriever", "executor", "verifier"
+    ] * 3 + ["aggregator"]
+    assert output["verification_passed"] is False
