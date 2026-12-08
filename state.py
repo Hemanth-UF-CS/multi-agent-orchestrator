@@ -7,13 +7,16 @@ to trace/results without clobbering previous entries.
 """
 
 import operator
-from typing import Annotated, Any, Optional, TypedDict
+from typing import Annotated, Any, Literal, Optional, TypedDict
+
+
+AgentType = Literal["retriever", "executor", "verifier"]
 
 
 class SubTask(TypedDict):
     id: int
     description: str
-    agent_type: str        # "retriever" | "executor" | "verifier"
+    agent_type: AgentType
     result: Optional[str]
     done: bool
 

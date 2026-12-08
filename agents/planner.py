@@ -2,21 +2,19 @@
 Planner agent — decomposes the user question into an ordered list of subtasks
 and assigns each to the appropriate specialist (retriever, executor, verifier).
 
-The planner is the only agent that sees the raw question.  Every other agent
-sees only its own subtask description and the results already collected, which
-keeps context windows small and attribution clean.
+Specialists operate on task descriptions and accumulated results. The planner
+and verifier also receive the original question.
 """
 
 import json
 import logging
-import time
 from typing import Any
 
 import openai
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from config import settings
-from state import OrchestratorState, SubTask
+from state import AgentType, OrchestratorState, SubTask
 from tracing import make_entry, timed
 
 logger = logging.getLogger(__name__)
@@ -36,24 +34,49 @@ Rules:
 - Keep descriptions concise — one sentence each.
 - Order matters: retrievers before executors, verifier last.
 
-Return ONLY a JSON array. Example:
-[
+Return a JSON object with a "tasks" array. Use distinct positive integer IDs.
+Example:
+{"tasks": [
   {"id": 1, "description": "Look up the definition of KV cache.", "agent_type": "retriever"},
   {"id": 2, "description": "Explain why KV cache reduces latency.", "agent_type": "executor"},
   {"id": 3, "description": "Verify the explanation is complete and accurate.", "agent_type": "verifier"}
-]
+]}
 """
 
 
 class SubTaskSchema(BaseModel):
-    id: int
-    description: str
-    agent_type: str = Field(..., pattern="^(retriever|executor|verifier)$")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    id: int = Field(gt=0, strict=True)
+    description: str = Field(min_length=1, max_length=500)
+    agent_type: AgentType
+
+
+class PlanSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tasks: list[SubTaskSchema] = Field(min_length=2, max_length=5)
+
+    @model_validator(mode="after")
+    def validate_plan(self):
+        role_order = {"retriever": 0, "executor": 1, "verifier": 2}
+        roles = [task.agent_type for task in self.tasks]
+        if roles[-1] != "verifier" or roles.count("verifier") != 1:
+            raise ValueError("plan must end with exactly one verifier")
+        if roles != sorted(roles, key=role_order.__getitem__):
+            raise ValueError("retrievers must precede executors")
+        if len({task.id for task in self.tasks}) != len(self.tasks):
+            raise ValueError("task IDs must be distinct")
+        return self
 
 
 def planner_node(state: OrchestratorState) -> dict[str, Any]:
     question = state["question"]
-    logger.info("Planner: decomposing question: %s", question[:80])
+    payload = {"question": question}
+    if feedback := state.get("verification_feedback"):
+        payload["prior_verification_feedback"] = feedback
+
+    logger.info("Planner: decomposing question")
 
     client = openai.OpenAI(api_key=settings.openai_api_key)
 
@@ -62,35 +85,29 @@ def planner_node(state: OrchestratorState) -> dict[str, Any]:
             model=settings.openai_model,
             messages=[
                 {"role": "system", "content": _PLANNER_SYSTEM},
-                {"role": "user", "content": question},
+                {"role": "user", "content": json.dumps(payload)},
             ],
             temperature=0.0,
             response_format={"type": "json_object"},
         )
 
     tokens = resp.usage.total_tokens if resp.usage else 0
-    raw = resp.choices[0].message.content or "[]"
+    raw = resp.choices[0].message.content or "{}"
 
     try:
-        parsed = json.loads(raw)
-        # Model may return {"tasks": [...]} or just [...]
-        if isinstance(parsed, dict):
-            parsed = next(iter(parsed.values()))
-        subtasks: list[SubTask] = []
-        for item in parsed:
-            validated = SubTaskSchema(**item)
-            subtasks.append(
-                SubTask(
-                    id=validated.id,
-                    description=validated.description,
-                    agent_type=validated.agent_type,
-                    result=None,
-                    done=False,
-                )
+        plan = PlanSchema.model_validate_json(raw)
+        subtasks: list[SubTask] = [
+            SubTask(
+                id=task.id,
+                description=task.description,
+                agent_type=task.agent_type,
+                result=None,
+                done=False,
             )
-    except Exception as exc:
-        logger.error("Planner failed to parse subtask list: %s — raw: %s", exc, raw[:200])
-        # Fallback: single retriever + verifier
+            for task in plan.tasks
+        ]
+    except ValidationError:
+        logger.warning("Planner output failed plan validation, using fallback route")
         subtasks = [
             SubTask(id=1, description=question, agent_type="retriever", result=None, done=False),
             SubTask(id=2, description="Verify the answer is complete.", agent_type="verifier", result=None, done=False),
