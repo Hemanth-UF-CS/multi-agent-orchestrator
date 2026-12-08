@@ -152,7 +152,7 @@ LangGraph gives typed state that merges per field, conditional edges, and a recu
 Each specialist appends its results to `retriever_results` / `executor_results` rather than overwriting.  This means late-arriving retriever results don't clobber earlier ones, and the verifier sees the full picture.
 
 **Why a separate verifier agent?**
-The single-agent self-critique in react-agent is a prompt nudge.  A dedicated verifier agent is a structural guarantee — it runs as its own LLM call with its own prompt and cannot be skipped by the planner. A failed verification sends the question back to the planner, at most `MAX_PLANNER_RETRIES` times (default 2), after which the aggregator answers with what was collected.
+The single-agent self-critique in react-agent is a prompt nudge.  A dedicated verifier agent is a structural guarantee — it runs as its own LLM call with its own prompt and cannot be skipped by the planner. The planner accepts two to five tasks with distinct IDs and exactly one final verifier. An invalid plan falls back to retrieval followed by verification. On a retry, the planner receives the verifier's prior feedback. A failed verification sends the question back to the planner, at most `MAX_PLANNER_RETRIES` times (default 2), after which the aggregator answers with what was collected.
 
 **When does multi-agent help vs. hurt?**
 Multi-agent helps on decomposition-heavy tasks (compound questions, multi-step reasoning).  It adds token and latency overhead on simple lookup tasks where a single ReAct agent would finalize in 2–3 steps.  The `--compare` eval quantifies this tradeoff.
